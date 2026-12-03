@@ -46,6 +46,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
@@ -72,6 +74,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
@@ -96,8 +100,8 @@ These must be set correctly or assets and links will break:
 # Must match your public URL exactly
 APP_URL=https://panel.example.com
 
-# Required — tells Laravel to trust the Nginx proxy headers
-TRUSTED_PROXIES=*
+# Required — tells Laravel to trust the local Nginx proxy headers (use explicit proxy IPs/CIDRs, avoid *)
+TRUSTED_PROXIES=127.0.0.1,::1
 
 # Required — ensures SSR renders asset URLs with the correct scheme and host
 ASSET_URL=https://panel.example.com
@@ -118,7 +122,7 @@ If you put the panel behind Cloudflare:
 
 - Set `APP_URL` to the public HTTPS URL
 - Ensure websocket upgrades are allowed (required for server console)
-- Keep `TRUSTED_PROXIES=*` to accept forwarded headers
+- Set `TRUSTED_PROXIES` to explicit proxy IPs/CIDRs (e.g. `127.0.0.1,::1` when Nginx runs locally, or your reverse proxy/CDN CIDR ranges) rather than `*`
 
 ## Next steps
 

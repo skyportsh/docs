@@ -35,10 +35,17 @@ In normal usage, you do **not** need to manually edit these files. The daemon wr
 | `tick_interval` | Internal tick interval | `5s` |
 | `shutdown_timeout` | Graceful shutdown timeout | `30s` |
 | `allow_private_webhooks` | Allow workflow webhooks to target private/internal IPs | `false` |
+| `allowed_origins` | Extra browser origins allowed to open console WebSockets (`*` allows any) | `[]` |
 
 ### `[panel]`
 
-Stores the panel URL and credentials after enrollment. Managed automatically.
+Stores the panel URL, credentials after enrollment, and optional `allowed_origins` for external dashboards opening console WebSockets directly (merged with `[daemon].allowed_origins`).
+
+```toml
+# config/local.toml
+[panel]
+allowed_origins = ["https://console.example.com"]
+```
 
 ### `[logging]`
 

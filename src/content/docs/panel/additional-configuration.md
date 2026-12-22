@@ -9,25 +9,28 @@ If you used the automatic installer, all three services are already created and 
 
 ## Systemd services
 
-The panel needs three long-running processes in production:
+The panel needs two long-running services plus the scheduler timer in production:
 
-### Octane (application server)
+### Web server
 
 Create `/etc/systemd/system/skyport-panel.service`:
 
 ```ini
 [Unit]
-Description=Skyport Panel (Octane)
-After=network.target
+Description=Skyport Panel
+After=network-online.target mysql.service mariadb.service postgresql.service
+Wants=network-online.target
 
 [Service]
 User=www-data
 Group=www-data
 WorkingDirectory=/var/www/skyport
-ExecStart=/usr/bin/php artisan octane:start --server=swoole --host=127.0.0.1 --port=8000
-ExecReload=/usr/bin/php artisan octane:reload
+ExecStart=/var/www/skyport/skyport-panel serve --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
@@ -35,51 +38,65 @@ WantedBy=multi-user.target
 
 ### Queue worker
 
-Create `/etc/systemd/system/skyport-queue.service`:
+Create `/etc/systemd/system/skyport-queue.service` so background jobs such as server transfer source cleanup (`CleanupTransferSource`) and queued emails are processed:
 
 ```ini
 [Unit]
-Description=Skyport Queue Worker
-After=network.target skyport-panel.service
+Description=Skyport Panel queue worker
+After=network-online.target mysql.service mariadb.service postgresql.service skyport-panel.service
+Wants=network-online.target
 
 [Service]
 User=www-data
 Group=www-data
 WorkingDirectory=/var/www/skyport
-ExecStart=/usr/bin/php artisan queue:work --tries=3 --timeout=60
+ExecStart=/var/www/skyport/skyport-panel queue:work --sleep=3
 Restart=always
 RestartSec=5
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-### Inertia SSR
+### Scheduler
 
-Create `/etc/systemd/system/skyport-ssr.service`:
+Create `/etc/systemd/system/skyport-scheduler.service` and `/etc/systemd/system/skyport-scheduler.timer`:
 
 ```ini
 [Unit]
-Description=Skyport Inertia SSR
-After=network.target
+Description=Skyport Panel scheduler
+After=network-online.target skyport-panel.service
 
 [Service]
+Type=oneshot
 User=www-data
 Group=www-data
 WorkingDirectory=/var/www/skyport
-ExecStart=/usr/bin/php artisan inertia:start-ssr
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+ExecStart=/var/www/skyport/skyport-panel schedule:run
+NoNewPrivileges=true
+PrivateTmp=true
 ```
 
-### Enable and start all three
+```ini
+[Unit]
+Description=Run the Skyport Panel scheduler every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+### Enable and start
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now skyport-panel skyport-queue skyport-ssr
+sudo systemctl enable --now skyport-panel.service skyport-queue.service skyport-scheduler.timer
 ```
 
 ## Environment reference
@@ -98,12 +115,13 @@ SESSION_DRIVER=database
 QUEUE_CONNECTION=database
 CACHE_STORE=database
 
-OCTANE_SERVER=swoole
 TRUSTED_PROXIES=*
 ASSET_URL=https://panel.example.com
 
 LOG_CHANNEL=stack
-LOG_LEVEL=info
+LOG_STACK=single
+LOG_LEVEL=warn
+LOG_DAILY_DAYS=14
 ```
 
 ### Using MySQL instead of SQLite
@@ -130,33 +148,14 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 ```
 
-## Artisan commands
+## Panel commands
 
-### Create a user
-
-```bash
-php artisan user:create --name="Admin" --email="admin@example.com" --password="Password" --admin --no-interaction
-```
-
-Without `--no-interaction`, the command will prompt for each field interactively.
-
-### Configure the environment
+Run these commands from `/var/www/skyport` as the panel service user.
 
 ```bash
-php artisan environment:setup --url="https://panel.example.com" --db-connection=sqlite --no-interaction
-```
-
-### Maintenance mode
-
-```bash
-php artisan down    # enable maintenance mode
-php artisan up      # disable maintenance mode
-```
-
-### Clear caches
-
-```bash
-php artisan optimize:clear
+./skyport-panel user:create
+./skyport-panel environment:setup --help
+./skyport-panel queue:work --help
 ```
 
 ## Logging
@@ -166,11 +165,32 @@ Service logs:
 ```bash
 journalctl -u skyport-panel -f
 journalctl -u skyport-queue -f
-journalctl -u skyport-ssr -f
 ```
 
-Application log:
+Application logs are written as daily files under `/var/www/skyport/storage/logs/laravel.<date>.log` (`LOG_CHANNEL=stack` with `LOG_STACK=single` maps to `daily` on the Rust panel).
+
+- Keep `LOG_LEVEL=warn` (or `error`) in production; `LOG_LEVEL=debug` logs every `sqlx::query` statement and can quickly consume hundreds of megabytes per day.
+- `LOG_DAILY_DAYS=14` (default `14`, `0` to keep all files) controls how many daily log files are retained.
+
+The updater preserves your existing `.env`. After a PHP upgrade, check `LOG_LEVEL` and any `RUST_LOG` override, then restart both `skyport-panel` and `skyport-queue`. Drain pending PHP jobs before upgrading because the Rust worker expects Rust job payloads.
+
+For a separate file collected from stdout, you can use `/etc/logrotate.d/skyport` with the collector's actual path. Leave the dated application files to the built-in retention policy.
+
+```text
+/var/log/skyport/console.log {
+    daily
+    maxsize 100M
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+```
+
+Watch the latest log file:
 
 ```bash
-tail -f /var/www/skyport/storage/logs/laravel.log
+tail -f /var/www/skyport/storage/logs/laravel.*.log
 ```
